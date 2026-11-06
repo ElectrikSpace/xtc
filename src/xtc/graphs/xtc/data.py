@@ -239,6 +239,10 @@ class XTCTensorType(TensorType):
             tensor_dict["broadcast"] = list(self.broadcast)
         if self.quantized is not None:
             tensor_dict["quantized"] = self.quantized
+        if self.layout is not None:
+            tensor_dict["layout"] = list(self.layout)
+        if self.const:
+            tensor_dict["const"] = True
         return tensor_dict
 
     @override
@@ -249,6 +253,8 @@ class XTCTensorType(TensorType):
             dtype=tensor_dict["dtype"] if "dtype" in tensor_dict else None,
             broadcast=tensor_dict.get("broadcast"),
             quantized=tensor_dict.get("quantized"),
+            const=bool(tensor_dict.get("const", False)),
+            layout=list(tensor_dict["layout"]) if "layout" in tensor_dict else None,
         )
 
 
