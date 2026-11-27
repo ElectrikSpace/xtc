@@ -21,7 +21,7 @@ from xdsl.dialects.builtin import (
     AffineMapAttr,
 )
 from xdsl.ir import Block, BlockArgument, Region
-from xdsl.ir.affine import AffineMap
+from xdsl.ir.affine import AffineDimExpr, AffineMap
 from xdsl.irdl import irdl_op_definition
 from xdsl.builder import ImplicitBuilder
 
@@ -106,7 +106,7 @@ class MlirOperation:
         dims = xtc_op.dims.values()
         dtype = xtc_op.inputs_types[0].dtype  # TODO: currently get dtype from 1st arg
         args = tuple([*dims, dtype])
-        attrs = xtc_op.attrs
+        attrs = {**xtc_op.attrs, "inps_accesses": xtc_op.accesses_maps[1]}
         args = MlirOperators.from_name(xtc_op.name).args_from_operation(xtc_op, args)
         if xtc_op.name == "matmul":
             transpose_a = xtc_op.inputs_types[0].layout == [1, 0]
@@ -168,6 +168,24 @@ class MlirOperator(ABC):
         if kind == "":
             return tuple(self.AXES)
         return tuple([a for a, k in zip(self.AXES, self.KINDS) if k == kind])
+
+    def _eltwise_operands(
+        self, n_inputs: int
+    ) -> tuple[list[tuple[int, ...]], list[AffineMapAttr]]:
+        """Shapes and indexing maps of inputs then output (broadcast dims dropped)."""
+        axes = self.dims()
+        sizes = self.dims_sizes()
+        pos = {dim: n for n, dim in enumerate(axes)}
+        accesses = [tuple(a) for a in self.attrs.get("inps_accesses", ())]
+        accesses = (accesses or [axes] * n_inputs) + [axes]
+        shapes = [tuple(sizes[a] for a in acc) for acc in accesses]
+        maps = [
+            AffineMapAttr(
+                AffineMap(len(axes), 0, tuple(AffineDimExpr(pos[a]) for a in acc))
+            )
+            for acc in accesses
+        ]
+        return shapes, maps
 
     @classmethod
     def args_from_operation(
@@ -828,15 +846,14 @@ class MlirOperatorEltwiseBinary(MlirOperator):
         dtype = self.args[-1]
         rank = len(shape)
         elt_type = {"float16": f16, "float32": f32, "float64": f64}[dtype]
+        shapes, indexing_maps = self._eltwise_operands(2)
         if block is None:
-            ops_types = [self.op_type(elt_type, shape) for _ in range(3)]
+            ops_types = [self.op_type(elt_type, s) for s in shapes]
             block = Block(arg_types=ops_types)
             args = block.args
         assert len(args) == 3
         assert all(isinstance(arg.type, self.op_type) for arg in args)
         with ImplicitBuilder(block):
-            ident = AffineMapAttr(AffineMap.identity(rank))
-            indexing_maps = [ident, ident, ident]
             iterator_types = [StringAttr("parallel")] * rank
             result = (args[2].type,) if self.op_type == TensorType else ()
             block_in = Block(arg_types=[elt_type, elt_type, elt_type])
@@ -862,7 +879,7 @@ class MlirOperatorEltwiseBinary(MlirOperator):
 
     @override
     def inputs_dims(self) -> tuple[tuple[int, ...], ...]:
-        return (tuple(self.args[:-1]), tuple(self.args[:-1]))
+        return tuple(self._eltwise_operands(2)[0][:-1])
 
     @override
     def inputs_types(self) -> tuple[str, ...]:
@@ -910,14 +927,14 @@ class MlirOperatorFma(MlirOperator):
         dtype = self.args[-1]
         rank = len(shape)
         elt_type = {"float16": f16, "float32": f32, "float64": f64}[dtype]
+        shapes, indexing_maps = self._eltwise_operands(3)
         if block is None:
-            ops_types = [self.op_type(elt_type, shape) for _ in range(4)]
+            ops_types = [self.op_type(elt_type, s) for s in shapes]
             block = Block(arg_types=ops_types)
             args = block.args
         assert len(args) == 4
         assert all(isinstance(arg.type, self.op_type) for arg in args)
         with ImplicitBuilder(block):
-            ident = AffineMapAttr(AffineMap.identity(rank))
             result = (args[3].type,) if self.op_type == TensorType else ()
             block_in = Block(arg_types=[elt_type] * 4)
             with ImplicitBuilder(block_in):
@@ -928,7 +945,7 @@ class MlirOperatorFma(MlirOperator):
                 inputs=(args[0], args[1], args[2]),
                 outputs=(args[3],),
                 body=Region([block_in]),  # type: ignore # mypy issue with dataclass
-                indexing_maps=[ident] * 4,
+                indexing_maps=indexing_maps,
                 iterator_types=[StringAttr("parallel")] * rank,
                 result_types=result,
             )
@@ -943,7 +960,7 @@ class MlirOperatorFma(MlirOperator):
 
     @override
     def inputs_dims(self) -> tuple[tuple[int, ...], ...]:
-        return (tuple(self.args[:-1]),) * 3
+        return tuple(self._eltwise_operands(3)[0][:-1])
 
     @override
     def inputs_types(self) -> tuple[str, ...]:

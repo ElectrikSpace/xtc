@@ -5,7 +5,7 @@
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from typing_extensions import override, Self
-from typing import Any, TypeAlias
+from typing import Any, TypeAlias, cast
 import threading
 
 from xtc.itf.data import Tensor, TensorType
@@ -130,6 +130,7 @@ class XTCTensorExpr(XTCValueExpr):
         layout: list[int] | None = None,
         memory: str | None = None,
         distribution: list[str] | None = None,
+        broadcast: list[bool] | None = None,
     ) -> None:
         super().__init__()
         if tensor is None:
@@ -143,11 +144,12 @@ class XTCTensorExpr(XTCValueExpr):
                 layout=layout,
                 memory=memory,
                 distribution=distribution,
+                broadcast=broadcast,
             )
             value = XTCTensor(type=type)
         elif isinstance(tensor, XTCTensorType):
             assert shape is None and dtype is None and layout is None
-            assert memory is None and distribution is None, (
+            assert memory is None and distribution is None and broadcast is None, (
                 "memory cannot be set when tensor type is provided directly"
             )
             assert not const, (
@@ -156,7 +158,7 @@ class XTCTensorExpr(XTCValueExpr):
             value = XTCTensor(type=tensor)
         elif isinstance(tensor, XTCTensor):
             assert shape is None and dtype is None and layout is None
-            assert memory is None and distribution is None, (
+            assert memory is None and distribution is None and broadcast is None, (
                 "memory cannot be set when tensor value is provided directly"
             )
             assert not const, (
@@ -175,6 +177,7 @@ class XTCTensorExpr(XTCValueExpr):
                     layout=layout,
                     memory=memory,
                     distribution=distribution,
+                    broadcast=broadcast,
                 )
             else:
                 type = XTCTensorType(
@@ -185,6 +188,7 @@ class XTCTensorExpr(XTCValueExpr):
                     layout=layout,
                     memory=memory,
                     distribution=distribution,
+                    broadcast=broadcast,
                 )
             value = XTCTensor(type=type)
         self._value = value
@@ -264,6 +268,7 @@ class XTCOpExpr(XTCExpr):
         assert len(inputs_types) == len(self.args), (
             f"len of inputs types mismatch : {len(inputs_types)} == {len(self.args)}"
         )
+        self._check_broadcast(inputs_types)
         return self._op.forward_types(inputs_types)
 
     @override
@@ -271,7 +276,16 @@ class XTCOpExpr(XTCExpr):
         assert len(inputs) == len(self.args), (
             f"len of inputs mismatch : {len(inputs)} == {len(self.args)}"
         )
+        self._check_broadcast([inp.type for inp in inputs])
         return self._op.forward(inputs)
+
+    def _check_broadcast(self, inputs_types: Sequence[TensorType]) -> None:
+        if self._op.SUPPORTS_BROADCAST:
+            return
+        if any(cast(XTCTensorType, t).has_broadcast() for t in inputs_types):
+            raise NotImplementedError(
+                f"broadcast inputs are not supported for {self.op_name}"
+            )
 
     @override
     def __str__(self) -> str:

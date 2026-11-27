@@ -28,6 +28,23 @@ __all__ = [
 ]
 
 
+def check_broadcast(broadcast: list[bool] | None, ndim: int | None) -> None:
+    """Check a broadcast mask: one entry per operation dim, True for missing dims.
+
+    The number of non-broadcast (False) entries must match the tensor ndim.
+
+    Raises:
+        ValueError: if the broadcast mask is inconsistent with the tensor ndim.
+    """
+    if broadcast is None:
+        return
+    if ndim is not None and broadcast.count(False) != ndim:
+        raise ValueError(
+            f"broadcast must have one False per tensor dimension: "
+            f"{broadcast.count(False)} != {ndim}"
+        )
+
+
 class XTCTensorType(TensorType):
     def __init__(
         self,
@@ -38,6 +55,7 @@ class XTCTensorType(TensorType):
         layout: list[int] | None = None,
         memory: str | None = None,
         distribution: list[str] | None = None,
+        broadcast: list[bool] | None = None,
     ):
         self._shape = shape
         self._dtype = dtype
@@ -46,14 +64,34 @@ class XTCTensorType(TensorType):
         self._layout = layout
         self._memory = memory
         self._distribution = distribution
+        self._broadcast = broadcast
         check_memory_distribution(
             memory, distribution, None if shape is None else len(shape)
         )
+        check_broadcast(broadcast, None if shape is None else len(shape))
 
     @property
     def distribution(self) -> list[str] | None:
         """Mapping of the tensor dimensions, mandatory for the "smem" memory."""
         return self._distribution
+
+    @property
+    def broadcast(self) -> list[bool] | None:
+        """Operation dims missing in the tensor (True), None if not broadcast.
+
+        Its length is the operation rank, and its False entries match the tensor
+        dimensions in order.
+        """
+        return self._broadcast
+
+    def broadcast_mask(self) -> list[bool]:
+        """Broadcast mask over operation dims (all False when not broadcast)."""
+        if self._broadcast is None:
+            return [False] * self.ndim
+        return list(self._broadcast)
+
+    def has_broadcast(self) -> bool:
+        return any(self._broadcast or ())
 
     @property
     def memory(self) -> str | None:
@@ -140,6 +178,7 @@ class XTCTensorType(TensorType):
             layout=self.layout,
             memory=self.memory,
             distribution=self.distribution,
+            broadcast=self.broadcast,
         )
 
     @override
@@ -157,7 +196,12 @@ class XTCTensorType(TensorType):
                 ", <(" + ",".join([str(i) for i in range(len(self._shape))]) + ")->("
             )
             layout += ",".join([str(i) for i in self.layout]) + ")>"
-        return f"{dims}x{dtype}{const}{layout}"
+        broadcast = ""
+        if self.broadcast is not None:
+            broadcast = (
+                ", bcast=[" + ",".join(str(int(b)) for b in self.broadcast) + "]"
+            )
+        return f"{dims}x{dtype}{const}{layout}{broadcast}"
 
     @override
     def __eq__(self, other: object) -> bool:
@@ -168,6 +212,7 @@ class XTCTensorType(TensorType):
             and self.shape == other.shape
             and self.const == other.const
             and self.layout == other.layout
+            and self.broadcast == other.broadcast
         )
 
     @override
@@ -177,6 +222,8 @@ class XTCTensorType(TensorType):
             tensor_dict["shape"] = list(cast(Iterable[int], self.shape))
         if self.dtype:
             tensor_dict["dtype"] = self.dtype
+        if self.broadcast is not None:
+            tensor_dict["broadcast"] = list(self.broadcast)
         return tensor_dict
 
     @override
@@ -185,6 +232,7 @@ class XTCTensorType(TensorType):
         return cls(
             shape=tuple(tensor_dict["shape"]) if "shape" in tensor_dict else None,
             dtype=tensor_dict["dtype"] if "dtype" in tensor_dict else None,
+            broadcast=tensor_dict.get("broadcast"),
         )
 
 
@@ -198,6 +246,7 @@ class XTCConstantTensorType(XTCTensorType, ConstantTensorType):
         layout: list[int] | None = None,
         memory: str | None = None,
         distribution: list[str] | None = None,
+        broadcast: list[bool] | None = None,
     ):
         self._shape: ConstantShapeType = shape
         self._dtype: ConstantDataType = dtype
@@ -206,7 +255,9 @@ class XTCConstantTensorType(XTCTensorType, ConstantTensorType):
         self._layout = layout
         self._memory = memory
         self._distribution = distribution
+        self._broadcast = broadcast
         check_memory_distribution(memory, distribution, len(shape))
+        check_broadcast(broadcast, len(shape))
 
     @property
     @override

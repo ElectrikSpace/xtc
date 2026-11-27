@@ -33,6 +33,9 @@ XTCOperStrideAttr: TypeAlias = int | tuple[int] | tuple[int, int]
 
 
 class XTCOperator(Operator):
+    # whether inputs may have broadcast dims (see XTCTensorType.broadcast)
+    SUPPORTS_BROADCAST: bool = False
+
     def __init__(
         self,
         name: str,
@@ -283,8 +286,44 @@ class XTCOperRelu(XTCOperator):
         return [relu]
 
 
+def _expand_broadcast(tensor: Tensor) -> np.ndarray:
+    """Numpy value of a tensor with size-1 axes inserted at its broadcast dims."""
+    arr = tensor.numpy()
+    mask = cast(XTCTensorType, tensor.type).broadcast_mask()
+    if not any(mask):
+        return arr
+    sizes = iter(arr.shape)
+    return arr.reshape([1 if b else next(sizes) for b in mask])
+
+
+def _eltwise_dims(
+    name: str, types: Sequence[TensorType]
+) -> tuple[dict[str, int], tuple[tuple[str, ...], ...]]:
+    """Dims and input accesses of an elementwise op.
+
+    All inputs have the op rank, broadcast dims being absent from the tensors and
+    from the accesses. Sizes of the non-broadcast dims must agree across inputs.
+    """
+    masks = [cast(XTCTensorType, t).broadcast_mask() for t in types]
+    axes = tuple(chr(ord("i") + n) for n in range(len(masks[0])))
+    sizes: dict[str, int] = {}
+    accesses = []
+    for typ, mask in zip(types, masks):
+        assert len(mask) == len(axes), f"rank mismatch for {name}: {masks}"
+        live = tuple(a for a, b in zip(axes, mask) if not b)
+        for axis, size in zip(live, cast(XTCTensorType, typ).constant_shape):
+            assert sizes.setdefault(axis, size) == size, (
+                f"incompatible shapes for {name}: dim {axis} sizes "
+                f"{sizes[axis]} != {size}"
+            )
+        accesses.append(live)
+    assert all(a in sizes for a in axes), f"cannot infer {name} dims from {sizes}"
+    return {a: sizes[a] for a in axes}, tuple(accesses)
+
+
 class XTCOperEltwiseBinary(XTCOperator):
     NP_FUNC: Any = None
+    SUPPORTS_BROADCAST = True
 
     @override
     def get_operation(
@@ -292,15 +331,14 @@ class XTCOperEltwiseBinary(XTCOperator):
         inps_types: Sequence[XTCTensorType],
         outs_types: Sequence[XTCTensorType],
     ) -> XTCOperation:
-        shape = inps_types[0].constant_shape
-        axes = [chr(ord("i") + n) for n in range(len(shape))]
+        dims, inps_maps = _eltwise_dims(self.name, inps_types)
         return self._get_operation(
             inps_types,
             outs_types,
-            dims=dict(zip(axes, shape)),
-            kinds=("P",) * len(shape),
-            inps_maps=(tuple(axes), tuple(axes)),
-            outs_maps=(tuple(axes),),
+            dims=dims,
+            kinds=("P",) * len(dims),
+            inps_maps=inps_maps,
+            outs_maps=(tuple(dims),),
         )
 
     @override
@@ -309,18 +347,13 @@ class XTCOperEltwiseBinary(XTCOperator):
     ) -> Sequence[XTCTensorType]:
         assert len(inputs_types) == 2
         t0 = cast(XTCTensorType, inputs_types[0])
-        t1 = cast(XTCTensorType, inputs_types[1])
-        assert t0.shape is not None and t1.shape is not None
-        assert t0.constant_shape == t1.constant_shape, (
-            f"incompatible shapes for {self.name}: "
-            f"{t0.constant_shape} {t1.constant_shape}"
-        )
-        assert t0.dtype == t1.dtype, (
-            f"incompatible dtypes for {self.name}: {t0.dtype} {t1.dtype}"
+        dims, _ = _eltwise_dims(self.name, inputs_types)
+        assert t0.dtype == inputs_types[1].dtype, (
+            f"incompatible dtypes for {self.name}: {t0.dtype} {inputs_types[1].dtype}"
         )
         return [
             XTCTensorType(
-                shape=t0.shape,
+                shape=tuple(dims.values()),
                 dtype=t0.dtype,
                 device=self.device,
                 memory=self.memory,
@@ -331,7 +364,9 @@ class XTCOperEltwiseBinary(XTCOperator):
     @override
     def forward(self, inputs: Sequence[Tensor]) -> Sequence[XTCTensor]:
         expected_type = self.forward_types([inp.type for inp in inputs])[0]
-        out = type(self).NP_FUNC(inputs[0].numpy(), inputs[1].numpy())
+        out = type(self).NP_FUNC(
+            _expand_broadcast(inputs[0]), _expand_broadcast(inputs[1])
+        )
         res = XTCTensor(out.astype(expected_type.constant_dtype))
         res._type = XTCTensorType(
             shape=out.shape,
@@ -358,6 +393,8 @@ class XTCOperMul(XTCOperEltwiseBinary):
 
 
 class XTCOperFma(XTCOperator):
+    SUPPORTS_BROADCAST = True
+
     def __init__(self, **attrs: XTCOperatorAttr) -> None:
         super().__init__("fma", **attrs)
 
@@ -367,15 +404,14 @@ class XTCOperFma(XTCOperator):
         inps_types: Sequence[XTCTensorType],
         outs_types: Sequence[XTCTensorType],
     ) -> XTCOperation:
-        shape = inps_types[0].constant_shape
-        axes = [chr(ord("i") + n) for n in range(len(shape))]
+        dims, inps_maps = _eltwise_dims(self.name, inps_types)
         return self._get_operation(
             inps_types,
             outs_types,
-            dims=dict(zip(axes, shape)),
-            kinds=("P",) * len(shape),
-            inps_maps=(tuple(axes),) * 3,
-            outs_maps=(tuple(axes),),
+            dims=dims,
+            kinds=("P",) * len(dims),
+            inps_maps=inps_maps,
+            outs_maps=(tuple(dims),),
         )
 
     @override
@@ -384,16 +420,13 @@ class XTCOperFma(XTCOperator):
     ) -> Sequence[XTCTensorType]:
         assert len(inputs_types) == 3
         types = [cast(XTCTensorType, t) for t in inputs_types]
-        assert all(t.shape is not None for t in types)
-        assert all(t.constant_shape == types[0].constant_shape for t in types), (
-            f"incompatible shapes for fma: {[t.constant_shape for t in types]}"
-        )
+        dims, _ = _eltwise_dims(self.name, types)
         assert all(t.dtype == types[0].dtype for t in types), (
             f"incompatible dtypes for fma: {[t.dtype for t in types]}"
         )
         return [
             XTCTensorType(
-                shape=types[0].shape,
+                shape=tuple(dims.values()),
                 dtype=types[0].dtype,
                 device=self.device,
                 memory=self.memory,
@@ -404,7 +437,7 @@ class XTCOperFma(XTCOperator):
     @override
     def forward(self, inputs: Sequence[Tensor]) -> Sequence[XTCTensor]:
         expected_type = self.forward_types([inp.type for inp in inputs])[0]
-        a, b, c = (inp.numpy() for inp in inputs)
+        a, b, c = (_expand_broadcast(inp) for inp in inputs)
         out = (a * b + c).astype(expected_type.constant_dtype)
         res = XTCTensor(out)
         res._type = XTCTensorType(

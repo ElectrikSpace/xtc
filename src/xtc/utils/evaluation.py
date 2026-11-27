@@ -84,7 +84,12 @@ def graph_np_outputs_spec(graph: Graph) -> Callable[[], list[dict[str, Any]]]:
 
 def graph_reference_impl(graph: Graph) -> Callable[[], None]:
     def _graph_reference_impl(*args: Any) -> None:
-        inputs = [XTCTensor(inp) for inp in args[: len(graph.inputs)]]
+        inputs = []
+        for inp, inp_type in zip(args[: len(graph.inputs)], graph.inputs_types or []):
+            # keep the graph type (e.g. broadcast dims) which raw arrays do not carry
+            tensor = XTCTensor(inp)
+            tensor._type = cast(XTCTensorType, inp_type)
+            inputs.append(tensor)
         outputs = graph.forward(inputs)
         for idx, out in enumerate(args[len(graph.inputs) :]):
             out[:] = outputs[idx].numpy()
