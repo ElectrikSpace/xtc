@@ -220,9 +220,9 @@ class MlirProgramCompiler:
 
     def mlir_apply_tensor_lowering_pass(self) -> None:
         assert self._config.mlir_install_dir
-        apply_bufferization_passes(self._mlir_program, self._config.mlir_install_dir)
-        # apply the post-bufferization transform sequence
         if self.using_tensors:
+            apply_bufferization_passes(self._mlir_program, self._config.mlir_install_dir)
+            # apply the post-bufferization transform sequence
             apply_transform_pass = MlirProgramApplyTransformPass(
                 mlir_program=self._mlir_program,
                 clean_all=True,
