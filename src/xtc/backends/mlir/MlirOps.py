@@ -29,6 +29,8 @@ from xtc.itf.graph import Operation
 from xtc.graphs.xtc.data import XTCTensorType
 from xtc.utils.math import mulall
 
+from .MlirQuantizedType import quantized_type
+
 
 __all__ = [
     "MlirOperation",
@@ -106,7 +108,11 @@ class MlirOperation:
         dims = xtc_op.dims.values()
         dtype = xtc_op.inputs_types[0].dtype  # TODO: currently get dtype from 1st arg
         args = tuple([*dims, dtype])
-        attrs = {**xtc_op.attrs, "inps_accesses": xtc_op.accesses_maps[1]}
+        attrs = {
+            **xtc_op.attrs,
+            "inps_accesses": xtc_op.accesses_maps[1],
+            "inps_quantized": [t.quantized for t in xtc_op.inputs_types],
+        }
         args = MlirOperators.from_name(xtc_op.name).args_from_operation(xtc_op, args)
         if xtc_op.name == "matmul":
             transpose_a = xtc_op.inputs_types[0].layout == [1, 0]
@@ -228,10 +234,20 @@ class MlirOperatorMatmul(MlirOperator):
         in_elt = str_to_builtin[input_dtype]
         acc_elt = str_to_builtin[acc_dtype]
         acc_bits = str_to_bits[acc_dtype]
+        quantized = list(self.attrs.get("inps_quantized") or [None, None])
+        assert self.op_type == MemRefType or not any(quantized), (
+            "quantized inputs require memrefs"
+        )
+        # Quantized inputs are stored with an opaque element type that the
+        # payload converts to the dequantized one: the conversion is folded
+        # once the operand is dequantized (pack_at with dequantize).
+        stored_elts = [
+            quantized_type(q, in_elt) if q is not None else in_elt for q in quantized
+        ]
         if block is None:
             ops_types = [
-                self.op_type(in_elt, [Ki, Kk]),
-                self.op_type(in_elt, [Kk, Kj]),
+                self.op_type(stored_elts[0], [Ki, Kk]),
+                self.op_type(stored_elts[1], [Kk, Kj]),
                 self.op_type(acc_elt, [Ki, Kj]),
             ]
             block = Block(arg_types=ops_types)
@@ -239,7 +255,10 @@ class MlirOperatorMatmul(MlirOperator):
         assert len(args) == 3
         assert all(isinstance(arg.type, self.op_type) for arg in args)
         use_linalg_matmul = (
-            not transpose_a and not transpose_b and input_dtype == acc_dtype
+            not transpose_a
+            and not transpose_b
+            and input_dtype == acc_dtype
+            and not any(quantized)
         )
         with ImplicitBuilder(block):
             cst0 = arith.ConstantOp(builtin.FloatAttr(0, acc_bits))
@@ -271,13 +290,19 @@ class MlirOperatorMatmul(MlirOperator):
                 if transpose_b:
                     index_map_b = lambda i, j, k: (j, k)
                 elt_type = {"float16": f16, "float32": f32, "float64": f64}[input_dtype]
-                block_in = Block(arg_types=[in_elt, in_elt, acc_elt])
+                block_in = Block(arg_types=[*stored_elts, acc_elt])
                 with ImplicitBuilder(block_in):
+                    operands = list(block_in.args[:2])
+                    for idx, q in enumerate(quantized):
+                        if q is not None:
+                            operands[idx] = builtin.UnrealizedConversionCastOp.get(
+                                [operands[idx]], [in_elt]
+                            ).results[0]
                     if input_dtype == acc_dtype:
-                        mul = arith.MulfOp(block_in.args[0], block_in.args[1])
+                        mul = arith.MulfOp(operands[0], operands[1])
                     else:
-                        ext_a = arith.ExtFOp(block_in.args[0], acc_elt)
-                        ext_b = arith.ExtFOp(block_in.args[1], acc_elt)
+                        ext_a = arith.ExtFOp(operands[0], acc_elt)
+                        ext_b = arith.ExtFOp(operands[1], acc_elt)
                         mul = arith.MulfOp(ext_a, ext_b)
                     add = arith.AddfOp(block_in.args[2], mul)
                     linalg.YieldOp(add)

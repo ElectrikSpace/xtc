@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2024-2026 The XTC Project Authors
 #
-from typing import cast
+from typing import Any, cast
 from dataclasses import dataclass
 
 from mlir.dialects import transform
@@ -840,6 +840,21 @@ class MlirProgramInsertTransformPass:
         ]
         return window, fill, alloc, multiples
 
+    def _dequantize_method(self, schedule: MlirNodeSchedule, operand_idx: int) -> str:
+        from .MlirGraphBackend import MlirGraphBackend
+        from .MlirNodeBackend import MlirNodeBackend
+        from .MlirQuantizedType import QuantizedType
+
+        assert self._mlir_schedule is not None
+        graph_backend = cast(MlirGraphBackend, self._mlir_schedule.scheduler.backend)
+        node_backend = cast(MlirNodeBackend, graph_backend.nodes[schedule.node_name])
+        elt_type = cast(Any, node_backend.source_op.operands[operand_idx].type)
+        elt_type = elt_type.get_element_type()
+        assert isinstance(elt_type, QuantizedType), (
+            f"dequantize requires a quantized operand, got operand {operand_idx}"
+        )
+        return elt_type.method.data
+
     def _is_view_on_local_partition(
         self,
         schedule: MlirNodeSchedule,
@@ -881,6 +896,7 @@ class MlirProgramInsertTransformPass:
         root: str,
         buffer_loop: str,
         tiles_sizes_by_loops: dict[str, list[int]],
+        dequantize: bool = False,
     ) -> None:
         # The local buffer is allocated with the layout padding (strides only),
         # then the zero padding is filled and computed on.
@@ -902,6 +918,9 @@ class MlirProgramInsertTransformPass:
             target=sched_state.handle,
             input_idx=operand_idx,
             pad=alloc if pad else None,
+            dequantize=self._dequantize_method(schedule, operand_idx)
+            if dequantize
+            else None,
             view_on_local_partition=self._is_view_on_local_partition(
                 schedule,
                 operand_idx,
@@ -952,6 +971,7 @@ class MlirProgramInsertTransformPass:
                 root=root,
                 buffer_loop=loop_name,
                 tiles_sizes_by_loops=tiles_sizes_by_loops,
+                dequantize=input_idx in schedule.dequantized_buffers.get(loop_name, []),
             )
 
     def _read_rotate(

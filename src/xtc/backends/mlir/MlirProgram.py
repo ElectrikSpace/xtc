@@ -67,6 +67,9 @@ class MlirProgram(RawMlirProgram):
     def __init__(self, xdsl_func: xdslfunc.FuncOp, no_alias: bool) -> None:
         super().__init__("module{}")
         self.local_functions: dict[str, func.FuncOp] = {}
+        # The quantized element types are defined by the sdist dialects
+        if "sdist_utils.quantized" in str(xdsl_func):
+            self.require_extension("sdist")
         self.parse_and_add_function(str(xdsl_func), no_alias)
         self.payload_name = str(xdsl_func.sym_name).replace('"', "")
 

@@ -56,6 +56,7 @@ class XTCTensorType(TensorType):
         memory: str | None = None,
         distribution: list[str] | None = None,
         broadcast: list[bool] | None = None,
+        quantized: str | None = None,
     ):
         self._shape = shape
         self._dtype = dtype
@@ -65,6 +66,7 @@ class XTCTensorType(TensorType):
         self._memory = memory
         self._distribution = distribution
         self._broadcast = broadcast
+        self._quantized = quantized
         check_memory_distribution(
             memory, distribution, None if shape is None else len(shape)
         )
@@ -92,6 +94,14 @@ class XTCTensorType(TensorType):
 
     def has_broadcast(self) -> bool:
         return any(self._broadcast or ())
+
+    @property
+    def quantized(self) -> str | None:
+        """Quantization method of the stored elements, None if not quantized.
+
+        When set, ``dtype`` is the dequantized element type.
+        """
+        return self._quantized
 
     @property
     def memory(self) -> str | None:
@@ -179,6 +189,7 @@ class XTCTensorType(TensorType):
             memory=self.memory,
             distribution=self.distribution,
             broadcast=self.broadcast,
+            quantized=self.quantized,
         )
 
     @override
@@ -201,7 +212,8 @@ class XTCTensorType(TensorType):
             broadcast = (
                 ", bcast=[" + ",".join(str(int(b)) for b in self.broadcast) + "]"
             )
-        return f"{dims}x{dtype}{const}{layout}{broadcast}"
+        quantized = f", quantized={self.quantized}" if self.quantized else ""
+        return f"{dims}x{dtype}{const}{layout}{broadcast}{quantized}"
 
     @override
     def __eq__(self, other: object) -> bool:
@@ -213,6 +225,7 @@ class XTCTensorType(TensorType):
             and self.const == other.const
             and self.layout == other.layout
             and self.broadcast == other.broadcast
+            and self.quantized == other.quantized
         )
 
     @override
@@ -224,6 +237,8 @@ class XTCTensorType(TensorType):
             tensor_dict["dtype"] = self.dtype
         if self.broadcast is not None:
             tensor_dict["broadcast"] = list(self.broadcast)
+        if self.quantized is not None:
+            tensor_dict["quantized"] = self.quantized
         return tensor_dict
 
     @override
@@ -233,6 +248,7 @@ class XTCTensorType(TensorType):
             shape=tuple(tensor_dict["shape"]) if "shape" in tensor_dict else None,
             dtype=tensor_dict["dtype"] if "dtype" in tensor_dict else None,
             broadcast=tensor_dict.get("broadcast"),
+            quantized=tensor_dict.get("quantized"),
         )
 
 
@@ -247,6 +263,7 @@ class XTCConstantTensorType(XTCTensorType, ConstantTensorType):
         memory: str | None = None,
         distribution: list[str] | None = None,
         broadcast: list[bool] | None = None,
+        quantized: str | None = None,
     ):
         self._shape: ConstantShapeType = shape
         self._dtype: ConstantDataType = dtype
@@ -256,6 +273,7 @@ class XTCConstantTensorType(XTCTensorType, ConstantTensorType):
         self._memory = memory
         self._distribution = distribution
         self._broadcast = broadcast
+        self._quantized = quantized
         check_memory_distribution(memory, distribution, len(shape))
         check_broadcast(broadcast, len(shape))
 

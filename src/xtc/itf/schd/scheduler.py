@@ -245,6 +245,7 @@ class Scheduler(ABC):
         pad: bool = False,
         root: str = DEFAULT_ROOT,
         pad_strategies: PadStrategiesArg = None,
+        dequantize: bool = False,
     ) -> None:
         """Create a packed read buffer at a given level.
 
@@ -267,6 +268,9 @@ class Scheduler(ABC):
                 computed on, the others only change the layout (strides).
                 Requires ``pad``.
             root: the parent split (or the operator's absolute root)
+            dequantize: for a quantized input tensor, dequantize the packed buffer
+                into a second buffer of the dequantized type. Backends may not
+                support it.
         """
         ...
 

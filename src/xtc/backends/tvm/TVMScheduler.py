@@ -368,8 +368,10 @@ class TVMScheduler(itf.schd.Scheduler):
         pad: bool = False,
         root: str = DEFAULT_ROOT,
         pad_strategies: PadStrategiesArg = None,
+        dequantize: bool = False,
     ) -> None:
         assert mtype is None or mtype == "global"
+        assert not dequantize, "this backend does not support dequantization"
         assert input_idx >= 0 and input_idx < len(self._op.np_inputs_spec())
         self._plain_sch.pack_at(axis, input_idx, mtype, pad, root)
 

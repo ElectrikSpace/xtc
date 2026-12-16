@@ -340,6 +340,8 @@ class MlirProgramToMlirMppaPass:
                 )
             passes.append("sdist-com-tokenize-group-transfers")
             passes.append("sdist-com-wait-broadcast")
+            passes.append("sdist-utils-distribute-dequantization")
+            passes.append("sdist-utils-lower-quantized-type")
         return self._with_canonicalize_cse(passes)
 
     def _hw_dependent_pipeline(self) -> list[str]:

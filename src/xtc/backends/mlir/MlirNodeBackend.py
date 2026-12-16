@@ -12,6 +12,11 @@ from xtc.utils.xdsl_aux import xdsl_operator_to_function
 
 from xtc.itf.runtime.accelerator import AcceleratorDevice
 from .MlirBackend import MlirBackend
+from .MlirQuantizedType import QuantizedType
+
+
+def _dequantized_type(ty: Any) -> Any:
+    return ty.output_type if isinstance(ty, QuantizedType) else ty
 
 
 class MlirNodeBackend(MlirBackend):
@@ -62,7 +67,7 @@ class MlirNodeBackend(MlirBackend):
         types_spec: list[dict[str, tuple[int, ...] | str]] = [
             {
                 "shape": t.get_shape(),
-                "dtype": types_map[str(t.get_element_type())],
+                "dtype": types_map[str(_dequantized_type(t.get_element_type()))],
             }
             for t in types
         ]

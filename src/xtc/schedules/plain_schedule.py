@@ -57,6 +57,8 @@ class PlainNodeSchedule:
     )
     # Explicit padding strategies of write buffers: loop -> strategies.
     buffer_pad_strategies: dict[str, PadStrategies] = field(default_factory=dict)
+    # Dequantized packed buffers: loop -> input indices.
+    dequantized_buffers: dict[str, list[int]] = field(default_factory=dict)
 
     def index_of_dim(self, dim: str) -> int:
         return self.dims.index(basename(dim))
@@ -140,6 +142,7 @@ class PlainNodeScheduler:
         self.padded_input0: list[str] = []
         self.pack_pad_strategies: dict[str, dict[int, PadStrategies]] = {}
         self.buffer_pad_strategies: dict[str, PadStrategies] = {}
+        self.dequantized_buffers: dict[str, list[int]] = {}
 
     def get_plain_schedule(self) -> PlainNodeSchedule:
         return PlainNodeSchedule(
@@ -168,6 +171,7 @@ class PlainNodeScheduler:
             padded_buffers=deepcopy(self.padded_buffers),
             pack_pad_strategies=deepcopy(self.pack_pad_strategies),
             buffer_pad_strategies=deepcopy(self.buffer_pad_strategies),
+            dequantized_buffers=deepcopy(self.dequantized_buffers),
         )
 
     @override
@@ -206,7 +210,9 @@ class PlainNodeScheduler:
 
     def _pad_partial_tiles(self) -> bool:
         all_strategies = [
-            s for by_input in self.pack_pad_strategies.values() for s in by_input.values()
+            s
+            for by_input in self.pack_pad_strategies.values()
+            for s in by_input.values()
         ] + list(self.buffer_pad_strategies.values())
         return any(has_pad_partial_tiles(s) for s in all_strategies)
 
@@ -281,8 +287,11 @@ class PlainNodeScheduler:
         pad: bool = False,
         root: str = DEFAULT_ROOT,
         pad_strategies: PadStrategiesArg = None,
+        dequantize: bool = False,
     ):
         pack_axis = make_loop_name(root, axis)
+        if dequantize:
+            self.dequantized_buffers.setdefault(pack_axis, []).append(input_idx)
         strategies = normalize_pad_strategies(pad_strategies)
         if strategies is not None:
             self.pack_pad_strategies.setdefault(pack_axis, {})[input_idx] = strategies

@@ -131,6 +131,7 @@ class XTCTensorExpr(XTCValueExpr):
         memory: str | None = None,
         distribution: list[str] | None = None,
         broadcast: list[bool] | None = None,
+        quantized: str | None = None,
     ) -> None:
         super().__init__()
         if tensor is None:
@@ -145,22 +146,29 @@ class XTCTensorExpr(XTCValueExpr):
                 memory=memory,
                 distribution=distribution,
                 broadcast=broadcast,
+                quantized=quantized,
             )
             value = XTCTensor(type=type)
         elif isinstance(tensor, XTCTensorType):
             assert shape is None and dtype is None and layout is None
-            assert memory is None and distribution is None and broadcast is None, (
-                "memory cannot be set when tensor type is provided directly"
-            )
+            assert (
+                memory is None
+                and distribution is None
+                and broadcast is None
+                and quantized is None
+            ), "memory cannot be set when tensor type is provided directly"
             assert not const, (
                 "const cannot be set when tensor type is provided directly"
             )
             value = XTCTensor(type=tensor)
         elif isinstance(tensor, XTCTensor):
             assert shape is None and dtype is None and layout is None
-            assert memory is None and distribution is None and broadcast is None, (
-                "memory cannot be set when tensor value is provided directly"
-            )
+            assert (
+                memory is None
+                and distribution is None
+                and broadcast is None
+                and quantized is None
+            ), "memory cannot be set when tensor value is provided directly"
             assert not const, (
                 "const cannot be set when tensor value is provided directly"
             )
@@ -178,6 +186,7 @@ class XTCTensorExpr(XTCValueExpr):
                     memory=memory,
                     distribution=distribution,
                     broadcast=broadcast,
+                    quantized=quantized,
                 )
             else:
                 type = XTCTensorType(
@@ -189,6 +198,7 @@ class XTCTensorExpr(XTCValueExpr):
                     memory=memory,
                     distribution=distribution,
                     broadcast=broadcast,
+                    quantized=quantized,
                 )
             value = XTCTensor(type=type)
         self._value = value

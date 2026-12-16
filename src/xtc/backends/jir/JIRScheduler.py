@@ -324,8 +324,10 @@ class JIRScheduler(itf.schd.Scheduler):
         pad: bool = False,
         root: str = DEFAULT_ROOT,
         pad_strategies: PadStrategiesArg = None,
+        dequantize: bool = False,
     ) -> None:
         assert mtype is None or mtype == "local"
+        assert not dequantize, "this backend does not support dequantization"
         # TODO: not implemented for now
         pass
 

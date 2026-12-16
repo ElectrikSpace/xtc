@@ -87,6 +87,7 @@ class XTCOperator(Operator):
                     device=inp_tensor_type.device,
                     memory=inp_tensor_type.memory,
                     distribution=inp_tensor_type.distribution,
+                    quantized=inp_tensor_type.quantized,
                 )
             )
         return res_types

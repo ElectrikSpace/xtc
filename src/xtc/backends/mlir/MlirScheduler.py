@@ -191,17 +191,24 @@ class MlirScheduler(itf.schd.Scheduler):
         pad: bool = False,
         root: str = DEFAULT_ROOT,
         pad_strategies: PadStrategiesArg = None,
+        dequantize: bool = False,
     ) -> None:
         assert pad or not pad_strategies, "pad_strategies requires pad=True"
         # The current implementation exclusively rely on SDist, but upstream
         # transform dialect may be used for some cases.
         assert mtype is None or mtype == "global" or mtype == "local"
-        if mtype is None or mtype == "global":
-            self._require_extension("sdist", weak=True)
-        else:
+        if dequantize or mtype == "local":
             self._require_extension("sdist")
+        else:
+            self._require_extension("sdist", weak=True)
         self._current_scheduler.pack_at(
-            axis, input_idx, mtype, pad, root=root, pad_strategies=pad_strategies
+            axis,
+            input_idx,
+            mtype,
+            pad,
+            root=root,
+            pad_strategies=pad_strategies,
+            dequantize=dequantize,
         )
 
     @override

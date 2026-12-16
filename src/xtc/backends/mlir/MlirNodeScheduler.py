@@ -117,8 +117,11 @@ class MlirNodeScheduler:
         pad: bool = False,
         root: str = DEFAULT_ROOT,
         pad_strategies: PadStrategiesArg = None,
+        dequantize: bool = False,
     ):
-        self._plain_sch.pack_at(axis, input_idx, mtype, pad, root, pad_strategies)
+        self._plain_sch.pack_at(
+            axis, input_idx, mtype, pad, root, pad_strategies, dequantize
+        )
 
     def _check_mesh_not_from_device(self) -> None:
         if self.mesh_from_device:

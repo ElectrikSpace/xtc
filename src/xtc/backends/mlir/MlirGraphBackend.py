@@ -28,6 +28,7 @@ from xtc.graphs.xtc.data import XTCTensorType
 from xtc.utils.smem import graph_smem_offsets
 
 from .MlirNodeBackend import MlirNodeBackend
+from .MlirQuantizedType import quantized_type
 from .MlirBackend import MlirBackend
 from .MlirOps import MlirOperation
 
@@ -213,6 +214,11 @@ class MlirGraphBackend(MlirBackend):
 
     def _xdsl_elt_shape_from_tensortype(self, type: XTCTensorType) -> tuple[Any, Any]:
         elt_type = {"float16": f16, "float32": f32, "float64": f64}[type.constant_dtype]
+        if type.quantized is not None:
+            assert self.xdsl_type == MemRefType, (
+                "quantized tensors are only supported with memrefs"
+            )
+            elt_type = quantized_type(type.quantized, elt_type)
         return (elt_type, type.constant_shape)
 
     def _xdsl_type_from_tensortype(
