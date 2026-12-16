@@ -5,6 +5,7 @@
 from typing_extensions import override
 from typing import Any
 from collections.abc import Callable, Sequence
+import glob
 import subprocess
 import os
 import sys
@@ -574,6 +575,7 @@ class MlirMppaBackend:
             "-O2",
             "-fPIC",
             f"-I{self._mlir_mppa_path}/include",
+            f"-I{self._mlir_mppa_path}/include/ukernels",
             "-march=kv3-2",
             "-DBUILD_ID=0",
             # "-fvect-cost-model=cheap",
@@ -587,6 +589,24 @@ class MlirMppaBackend:
         ]
         self._execute_command(cmd=cmd, stage="Accelerator C compilation")
 
+    def _compile_ukernel_assembly(self, kvx_so_dump_file: str) -> list[str]:
+        asm_dir = f"{self._mlir_mppa_path}/include/ukernels/asm"
+        objs: list[str] = []
+        for asm_file in sorted(glob.glob(f"{asm_dir}/*.S")):
+            name = os.path.splitext(os.path.basename(asm_file))[0]
+            obj = f"{kvx_so_dump_file}.{name}.o"
+            cmd = self.cmd_kvx_cc + [
+                "-fPIC",
+                "-march=kv3-2",
+                "-c",
+                asm_file,
+                "-o",
+                obj,
+            ]
+            self._execute_command(cmd=cmd, stage=f"Assembly ukernel {name}")
+            objs.append(obj)
+        return objs
+
     def link_kvx_library(
         self,
         obj_accelerator_dump_file: str,
@@ -599,6 +619,7 @@ class MlirMppaBackend:
         libtensors_kernels_2 = (
             self._mlir_mppa_path + "/include/libtensors/libtensor_tests_kernel_2.o"
         )  # FIXME test
+        asm_objs = self._compile_ukernel_assembly(kvx_so_dump_file)
         cmd = self.cmd_kvx_ld + [
             "-DMPPA_TRACE_ENABLE",  # FIXME put under an option
             "-lmppatrace",  # FIXME put under an option
@@ -607,12 +628,18 @@ class MlirMppaBackend:
             "-march=kv3-2",
             "-Wl,-soname=libkvx.so",
             obj_accelerator_dump_file,
+            *asm_objs,
             # libtensors_kernels,
             # libtensors_kernels_2,
             "-o",
             kvx_so_dump_file,
         ]
-        self._execute_command(cmd=cmd, stage="Accelerator library linking")
+        try:
+            self._execute_command(cmd=cmd, stage="Accelerator library linking")
+        finally:
+            for obj in asm_objs:
+                if os.path.exists(obj):
+                    os.remove(obj)
         # Enable traces
         # cmd = self.cmd_kvx_trace_util + [
         #    "-s1",
