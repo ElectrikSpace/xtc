@@ -234,13 +234,18 @@ class MlirProgramInsertTransformPass:
         unscheduled_handles: set[str | None] = set()
         fused_producers = self._collect_fused_producers(unscheduled_handles)
 
+        # Meshes are graph-wide: create them once from the first schedule defining one
+        for schedule in self._nodes_schedules:
+            if schedule.memory_mesh or schedule.processor_mesh:
+                self._create_sdist_meshes(schedule)
+                break
+
         for schedule in self._nodes_schedules:
             if schedule.node_ident in unscheduled_handles:
                 continue
             # Skip linalg.fill
             if schedule.node_name[-1] == "0":  # identify with naming convention
                 continue
-            self._create_sdist_meshes(schedule)
             handle = structured_match(
                 results_=transform.AnyOpType.get(),
                 target=self._named_sequence.bodyTarget,
