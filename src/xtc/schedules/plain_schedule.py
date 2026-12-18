@@ -59,6 +59,10 @@ class PlainNodeSchedule:
     buffer_pad_strategies: dict[str, PadStrategies] = field(default_factory=dict)
     # Dequantized packed buffers: loop -> input indices.
     dequantized_buffers: dict[str, list[int]] = field(default_factory=dict)
+    # True when the user called any scheduling primitive on this node.
+    user_scheduled: bool = False
+    # True when the meshes were explicitly defined on this node.
+    mesh_defined: bool = False
 
     def index_of_dim(self, dim: str) -> int:
         return self.dims.index(basename(dim))
@@ -143,6 +147,8 @@ class PlainNodeScheduler:
         self.pack_pad_strategies: dict[str, dict[int, PadStrategies]] = {}
         self.buffer_pad_strategies: dict[str, PadStrategies] = {}
         self.dequantized_buffers: dict[str, list[int]] = {}
+        self.user_scheduled: bool = False
+        self.mesh_defined: bool = False
 
     def get_plain_schedule(self) -> PlainNodeSchedule:
         return PlainNodeSchedule(
@@ -172,6 +178,8 @@ class PlainNodeScheduler:
             pack_pad_strategies=deepcopy(self.pack_pad_strategies),
             buffer_pad_strategies=deepcopy(self.buffer_pad_strategies),
             dequantized_buffers=deepcopy(self.dequantized_buffers),
+            user_scheduled=self.user_scheduled,
+            mesh_defined=self.mesh_defined,
         )
 
     @override
@@ -195,12 +203,14 @@ class PlainNodeScheduler:
     def split(
         self, dim: str, segments: dict[str, int], root: str = DEFAULT_ROOT
     ) -> None:
+        self.user_scheduled = True
         segments_renamed = {
             make_loop_name(root, key): val for key, val in segments.items()
         }
         self.splits[make_loop_name(root, dim)] = segments_renamed
 
     def tile(self, dim: str, tiles: dict[str, int], root: str = DEFAULT_ROOT):
+        self.user_scheduled = True
         tile_root = make_loop_name(root, dim)
         for d, s in tiles.items():
             if tile_root not in self.tiles:
@@ -233,6 +243,7 @@ class PlainNodeScheduler:
         return padded
 
     def interchange(self, permutation: list[str], root: str = DEFAULT_ROOT):
+        self.user_scheduled = True
         self.permutation[root] = [make_loop_name(root, a) for a in permutation]
 
     def vectorize(
@@ -240,6 +251,7 @@ class PlainNodeScheduler:
         axes: list[str] | dict[str, int | None],
         root: str = DEFAULT_ROOT,
     ):
+        self.user_scheduled = True
         # A list is equivalent to a mapping with None (full) widths.
         widths = axes if isinstance(axes, dict) else {a: None for a in axes}
         for axis, width in widths.items():
@@ -251,13 +263,16 @@ class PlainNodeScheduler:
 
     def external_at(self, axis: str, symbol: str, root: str = DEFAULT_ROOT) -> None:
         assert symbol, "external symbol must not be empty"
+        self.user_scheduled = True
         external_axis = make_loop_name(root, axis)
         self.externals[external_axis] = symbol
 
     def parallelize(self, axes: list[str], root: str = DEFAULT_ROOT):
+        self.user_scheduled = True
         self.parallelization += [make_loop_name(root, a) for a in axes]
 
     def unroll(self, unrolls: dict[str, int], root: str = DEFAULT_ROOT):
+        self.user_scheduled = True
         for dim, ufactor in unrolls.items():
             self.unrolling[make_loop_name(root, dim)] = ufactor
 
@@ -269,6 +284,7 @@ class PlainNodeScheduler:
         pad: bool = False,
         pad_strategies: PadStrategiesArg = None,
     ) -> None:
+        self.user_scheduled = True
         buffer_axis = make_loop_name(root, axis)
         if pad:
             self.padded_buffers.append(buffer_axis)
@@ -289,6 +305,7 @@ class PlainNodeScheduler:
         pad_strategies: PadStrategiesArg = None,
         dequantize: bool = False,
     ):
+        self.user_scheduled = True
         pack_axis = make_loop_name(root, axis)
         if dequantize:
             self.dequantized_buffers.setdefault(pack_axis, []).append(input_idx)
@@ -304,6 +321,7 @@ class PlainNodeScheduler:
     def define_memory_mesh(self, axes: dict[str, int]):
         assert len(self.memory_mesh) == 0, "Memory mesh has already been defined"
         self.memory_mesh = axes
+        self.mesh_defined = True
 
     def define_processor_mesh(self, axes: dict[str, int]):
         assert len(self.processor_mesh) == 0, "Processor mesh has already been defined"
@@ -316,8 +334,10 @@ class PlainNodeScheduler:
                 "Memory mesh must be a subset of the processor mesh"
             )
         self.processor_mesh = axes
+        self.mesh_defined = True
 
     def distribute(self, axis: str, processor_axis: str, root: str = DEFAULT_ROOT):
+        self.user_scheduled = True
         assert self.processor_mesh, "Processor mesh has not been defined"
         assert processor_axis in self.processor_mesh or processor_axis == "*", (
             "Processor axis not found in processor mesh"
@@ -333,6 +353,7 @@ class PlainNodeScheduler:
         memory_axes: list[str],
         root: str = DEFAULT_ROOT,
     ):
+        self.user_scheduled = True
         assert self.memory_mesh, "Memory mesh has not been defined"
         for ma in memory_axes:
             assert ma in self.memory_mesh or ma == "*", (
@@ -349,9 +370,11 @@ class PlainNodeScheduler:
     def fuse_producer_at(
         self, axis: str, input_idx: int, root: str = DEFAULT_ROOT
     ) -> None:
+        self.user_scheduled = True
         fuse_axis = make_loop_name(root, axis)
         self.fused_producers.append((fuse_axis, input_idx))
 
     def fuse_consumer_at(self, axis: str, root: str = DEFAULT_ROOT) -> None:
+        self.user_scheduled = True
         fuse_axis = make_loop_name(root, axis)
         self.fused_consumers.append(fuse_axis)

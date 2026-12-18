@@ -170,6 +170,7 @@ class MlirNodeScheduler:
         assert any(axis in axes for axes in dist_axes), (
             "Input buffer is not distributed on the rotation axis"
         )
+        self._plain_sch.user_scheduled = True
         axis_key = make_loop_name(root, loop)
         self._read_rotates.setdefault(axis_key, []).append(
             {"input_idx": input_idx, "axis": axis}

@@ -114,6 +114,26 @@ class MlirScheduler(itf.schd.Scheduler):
             return
         self.mlir_extensions[extension] = weak
 
+    def set_node(self, name: str) -> None:
+        """Select the node targeted by the following scheduling primitives.
+
+        The name is the one of an MLIR node of the graph, including the
+        initializer nodes (e.g. ``matmul_0`` for the ``linalg.fill`` of ``matmul``).
+
+        Raises:
+            ValueError: If the backend is not a graph or the node is unknown.
+        """
+        from .MlirGraphBackend import MlirGraphBackend
+
+        if not isinstance(self._backend, MlirGraphBackend):
+            raise ValueError("set_node requires a scheduler built from a graph.")
+        for node_scheduler in self._nodes_schedulers:
+            if node_scheduler._current_scheduler.node_name == name:
+                self._node_scheduler = node_scheduler._current_scheduler
+                return
+        known = [s._current_scheduler.node_name for s in self._nodes_schedulers]
+        raise ValueError(f"Unknown node {name!r}, expected one of {known}.")
+
     @override
     def schedule(self) -> itf.schd.Schedule:
         """Build and validate each MLIR node schedule.
