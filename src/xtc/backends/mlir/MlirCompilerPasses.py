@@ -3,7 +3,7 @@
 # Copyright (c) 2024-2026 The XTC Project Authors
 #
 from typing import Any, cast
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from mlir.dialects import transform
 from mlir.dialects.transform import (
@@ -55,6 +55,7 @@ from xtc.utils.pad import (
     pad_divisible_by,
 )
 
+from .MlirFusion import FusionInfo, compute_fusions, is_fill_node
 from .MlirProgram import RawMlirProgram
 from .MlirScheduler import MlirSchedule, MlirNodeSchedule
 from .MlirTarget import MlirTarget
@@ -73,6 +74,22 @@ class SchedulingState:
     all_loops: dict[str, OpResult]
     handle: OpResult
     prev_container: None | OpResult
+
+
+@dataclass
+class _FusedOp:
+    """An op fused into the loops of a host node (memref path)."""
+
+    schedule: MlirNodeSchedule
+    # Loops of the host this op is fused into, from the outermost one
+    prefix: list[str]
+    # Host dim -> dim of this op
+    dim_map: dict[str, str]
+    insert_before: bool
+    # Fusions of the own fill of this op into the loops of this op
+    own_fusions: list["_FusedOp"] = field(default_factory=list)
+    # Whether the schedule of this op applies right below its last prefix loop
+    schedule_inner: bool = True
 
 
 @dataclass
@@ -151,6 +168,9 @@ class MlirProgramInsertTransformPass:
         self._nodes_schedules = (
             self._mlir_schedule.schedule_impl if self._mlir_schedule is not None else []
         )
+        self._schedule_by_ident: dict[str, MlirNodeSchedule] = {}
+        self._annotation_prefix = ""
+        self._fusions: list[FusionInfo] = []
 
     def run(self) -> None:
         if self._mlir_schedule is None:
@@ -232,7 +252,15 @@ class MlirProgramInsertTransformPass:
         handle = None
 
         unscheduled_handles: set[str | None] = set()
-        fused_producers = self._collect_fused_producers(unscheduled_handles)
+        fusions = self._compute_fusions()
+        self._fusions = fusions
+        fused_idents = {f.moved_ident for f in fusions}
+        self._schedule_by_ident = {s.node_ident: s for s in self._nodes_schedules}
+        if self._using_tensors:
+            fused_producers = self._collect_fused_producers(unscheduled_handles)
+        else:
+            fused_producers = {}
+        node_names = {s.node_name for s in self._nodes_schedules}
 
         # Meshes are graph-wide: create them once from the first schedule defining one
         for schedule in self._nodes_schedules:
@@ -243,8 +271,11 @@ class MlirProgramInsertTransformPass:
         for schedule in self._nodes_schedules:
             if schedule.node_ident in unscheduled_handles:
                 continue
+            # Skip ops fused into the loops of their host
+            if schedule.node_ident in fused_idents:
+                continue
             # Skip linalg.fill
-            if schedule.node_name[-1] == "0":  # identify with naming convention
+            if is_fill_node(schedule.node_name, node_names):
                 continue
             handle = structured_match(
                 results_=transform.AnyOpType.get(),
@@ -258,18 +289,30 @@ class MlirProgramInsertTransformPass:
                     root=list(schedule.permutation)[0],
                     handle=handle,
                     producer_fuse_axes=fused_producers.get(schedule.node_ident),
+                    fused_ops=self._fused_ops(schedule.node_ident, fusions),
+                    fuse_container=self._named_sequence.bodyTarget,
                 )
                 if schedule.vectorization or self._always_vectorize:
                     self._post_vectorize(scheduling_state, schedule)
                 handle = scheduling_state.handle
 
-                if schedule.fused_consumers:
+                if schedule.fused_consumers and self._using_tensors:
                     self._fuse_consumers_into_loops(
                         schedule, scheduling_state, unscheduled_handles
                     )
 
         assert handle, "At least 1 operation should have been processed"
         return handle
+
+    def _compute_fusions(self) -> list[FusionInfo]:
+        from .MlirGraphBackend import MlirGraphBackend
+
+        if self._using_tensors or self._mlir_schedule is None:
+            return []
+        backend = getattr(self._mlir_schedule.scheduler, "backend", None)
+        if not isinstance(backend, MlirGraphBackend):
+            return []
+        return compute_fusions(self._nodes_schedules, backend)
 
     def _create_sdist_meshes(self, schedule: MlirNodeSchedule) -> None:
         assert self._named_sequence is not None
@@ -340,6 +383,8 @@ class MlirProgramInsertTransformPass:
         root: str,
         handle: OpResult,
         producer_fuse_axes: dict[str, list[str]] | None,
+        fused_ops: list[_FusedOp] | None = None,
+        fuse_container: OpResult | None = None,
     ) -> SchedulingState:
         sched_state = SchedulingState({}, handle, None)
         split_state = SplitState(schedule.splits, root)
@@ -403,8 +448,27 @@ class MlirProgramInsertTransformPass:
                     schedule=schedule,
                     sched_state=sched_state,
                 )
+                fused_here = [op for op in fused_ops or [] if loop_name in op.prefix]
+                if fused_here:
+                    assert fuse_container is not None
+                    self._fuse_siblings_into_loop(
+                        loop_name,
+                        tiles_sizes_by_loops[loop_name],
+                        fused_ops or [],
+                        schedule,
+                        sched_state,
+                        fuse_container,
+                    )
                 if loop_name in schedule.distribution:
                     self._distribute_loop(loop_name, schedule, sched_state)
+                    if fused_here:
+                        # The distribute op returns the first op of the body
+                        self._rematch_host(schedule, sched_state, loop_name)
+                if fused_here:
+                    self._contract_intermediates(loop_name, schedule, sched_state)
+                for op in fused_here:
+                    if op.prefix[-1] == loop_name:
+                        self._schedule_fused_inner(op, loop_name, sched_state)
                 # Distributed buffers go inside the loop, after it is materialized
                 self._distribute_buffers_if_any(loop_name, schedule, sched_state)
             else:
@@ -471,6 +535,188 @@ class MlirProgramInsertTransformPass:
             transform.AnnotateOp(op.new_loops[i], loop_dim)
             if loop_dim == fuse_axis:
                 break
+
+    def _rematch_host(
+        self, schedule: MlirNodeSchedule, sched_state: SchedulingState, loop_name: str
+    ) -> None:
+        sched_state.handle = structured_match(
+            results_=transform.AnyOpType.get(),
+            target=sched_state.all_loops[loop_name],
+            op_attrs={schedule.node_ident: UnitAttr.get()},
+        )
+
+    def _fused_ops(self, host_ident: str, fusions: list[FusionInfo]) -> list[_FusedOp]:
+        """Ops fused into the loops of a host, in the order of the fusion calls.
+
+        Each call either prepends (producers, fills) or appends (consumers) to the
+        body of the loop. A node moved with its own fill gets the fill moved right
+        before it, then fused into the loops of the node.
+        """
+        by_ident = self._schedule_by_ident
+        own_fill = {f.host_ident: f for f in fusions if f.is_fill}
+
+        def moved_ops(info: FusionInfo) -> list[_FusedOp]:
+            before = info.position == "before"
+            op = _FusedOp(
+                by_ident[info.moved_ident], info.prefix_loops, info.dim_map, before
+            )
+            fill_info = own_fill.get(info.moved_ident)
+            if fill_info is None:
+                return [op]
+            fill = _FusedOp(
+                by_ident[fill_info.moved_ident],
+                info.prefix_loops,
+                dict(info.dim_map),
+                before,
+                schedule_inner=False,
+            )
+            op.own_fusions.append(
+                _FusedOp(
+                    by_ident[fill_info.moved_ident],
+                    fill_info.prefix_loops,
+                    fill_info.dim_map,
+                    True,
+                )
+            )
+            return [op, fill] if before else [fill, op]
+
+        host_infos = [f for f in fusions if f.host_ident == host_ident]
+        ops: list[_FusedOp] = []
+        for info in host_infos:
+            if info.is_fill:
+                ops.append(
+                    _FusedOp(
+                        by_ident[info.moved_ident],
+                        info.prefix_loops,
+                        info.dim_map,
+                        True,
+                    )
+                )
+            else:
+                ops += moved_ops(info)
+        # Fuse the nearest ops first, in the order of the program: the loops to merge
+        # must be adjacent. The body ends up in program order.
+        order = {s.node_ident: i for i, s in enumerate(self._nodes_schedules)}
+        before = sorted(
+            (op for op in ops if op.insert_before),
+            key=lambda op: -order[op.schedule.node_ident],
+        )
+        after = sorted(
+            (op for op in ops if not op.insert_before),
+            key=lambda op: order[op.schedule.node_ident],
+        )
+        return before + after
+
+    def _contract_intermediates(
+        self,
+        loop_name: str,
+        schedule: MlirNodeSchedule,
+        sched_state: SchedulingState,
+    ) -> None:
+        """Shrink the intermediate buffers of the fusions ending at this loop.
+
+        Done once the loop holds all the fused ops, before any of them is tiled
+        further or vectorized: the buffer then only holds the sub-tile of the
+        iteration, in the local memory of the target when it has one.
+        """
+        assert sdist_transform is not None
+        local = self._target.name() == "mppa"
+        for info in self._fusions:
+            if (
+                info.host_ident != schedule.node_ident
+                or not info.contract
+                or info.prefix_loops[-1] != loop_name
+            ):
+                continue
+            assert info.consumer_ident is not None
+            consumer = structured_match(
+                results_=transform.AnyOpType.get(),
+                target=sched_state.all_loops[loop_name],
+                op_attrs={info.consumer_ident: UnitAttr.get()},
+            )
+            sdist_transform.SDistContractBufferOp(
+                consumer,
+                info.consumer_operand,
+                sched_state.all_loops[loop_name],
+                local=local,
+            )
+
+    def _annotate(self, loop: OpResult, loop_name: str) -> None:
+        transform.AnnotateOp(loop, f"{self._annotation_prefix}{loop_name}")
+
+    def _schedule_fused_inner(
+        self, op: _FusedOp, loop_name: str, sched_state: SchedulingState
+    ) -> None:
+        """Schedule the loops of a fused op below its last prefix loop."""
+        schedule = op.schedule
+        if not op.schedule_inner or not schedule.user_scheduled:
+            return
+        container = sched_state.all_loops[loop_name]
+        handle = structured_match(
+            results_=transform.AnyOpType.get(),
+            target=container,
+            op_attrs={schedule.node_ident: UnitAttr.get()},
+        )
+        saved_prefix = self._annotation_prefix
+        # Loop names of the fused op must not collide with the ones of the host
+        self._annotation_prefix = f"{schedule.node_name}/"
+        try:
+            state = self._generate_node_scheduling(
+                schedule,
+                list(schedule.permutation)[0],
+                handle,
+                None,
+                fused_ops=op.own_fusions,
+                fuse_container=container,
+            )
+            if schedule.vectorization or self._always_vectorize:
+                self._post_vectorize(state, schedule)
+        finally:
+            self._annotation_prefix = saved_prefix
+
+    def _fuse_siblings_into_loop(
+        self,
+        loop_name: str,
+        host_vector: list[int],
+        fused_ops: list[_FusedOp],
+        schedule: MlirNodeSchedule,
+        sched_state: SchedulingState,
+        base_container: OpResult,
+    ) -> None:
+        """Tile the fused ops like the host loop and fuse the resulting loops."""
+        assert sdist_transform is not None
+        (host_idx,) = [i for i, size in enumerate(host_vector) if size]
+        host_dim = schedule.dims[host_idx]
+        step = host_vector[host_idx]
+        for fused in fused_ops:
+            if loop_name not in fused.prefix:
+                continue
+            fused_sched = fused.schedule
+            level = fused.prefix.index(loop_name)
+            container = (
+                base_container
+                if level == 0
+                else sched_state.all_loops[fused.prefix[level - 1]]
+            )
+            vector = [0] * len(fused_sched.dims)
+            vector[fused_sched.dims.index(fused.dim_map[host_dim])] = step
+            op_handle = structured_match(
+                results_=transform.AnyOpType.get(),
+                target=container,
+                op_attrs={fused_sched.node_ident: UnitAttr.get()},
+            )
+            if loop_name in schedule.parallelization:
+                tiling = TileUsingForallOp(op_handle, tile_sizes=vector)
+            else:
+                tiling = TileUsingForOp(op_handle, sizes=vector)
+            fuse = sdist_transform.SDistFuseSiblingLoopOp(
+                tiling.results[-1],
+                sched_state.all_loops[loop_name],
+                insert_before=fused.insert_before,
+            )
+            sched_state.all_loops[loop_name] = fuse.results[0]
+            self._annotate(fuse.results[0], loop_name)
+        self._rematch_host(schedule, sched_state, loop_name)
 
     def _fuse_producers_into_loop(
         self,
@@ -603,7 +849,7 @@ class MlirProgramInsertTransformPass:
         new_loop = tiling_command.results[-1]
         sched_state.all_loops[loop_name] = new_loop
         # Annotate the resulting loop if successfully generated
-        transform.AnnotateOp(new_loop, loop_name)
+        self._annotate(new_loop, loop_name)
 
         return new_loop
 
@@ -746,7 +992,7 @@ class MlirProgramInsertTransformPass:
         sched_state.all_loops[loop_name] = new_loop
         sched_state.handle = distribute_command.results[1]
         # Annotate the resulting loop if successfully generated
-        transform.AnnotateOp(new_loop, loop_name)
+        self._annotate(new_loop, loop_name)
 
     def _distribute_buffers_if_any(
         self,

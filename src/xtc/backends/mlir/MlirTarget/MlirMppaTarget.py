@@ -467,6 +467,7 @@ class MlirMppaBackend:
         # passes.append("func.func(kvxcluster-launch)")
         passes.append("func.func(kalray-standardize-memory-spaces)")
         passes.append("canonicalize")
+        passes.append("func.func(kvxcluster-lower-alloca)")  # FIXME TMP pass
         passes.append("func.func(mppa-load-weights)")
         passes.append("func.func(mppa-copy-buffers)")
         passes.append("canonicalize")

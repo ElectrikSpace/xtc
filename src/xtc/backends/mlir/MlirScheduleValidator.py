@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, cast
 from xtc.schedules.exceptions import ScheduleValidationError
 
 from xtc.schedules.loop_names import basename, make_loop_name, parent_name
+from .MlirFusion import compute_fusions
 from .MlirNodeScheduler import MlirNodeSchedule
 
 if TYPE_CHECKING:
@@ -225,6 +226,13 @@ def _check_no_reduction_distribution(schedule: MlirNodeSchedule) -> None:
                 root=parent_name(axis),
                 dimension=dim,
             )
+
+
+def validate_fusions(
+    schedules: list[MlirNodeSchedule], graph_backend: "MlirGraphBackend"
+) -> None:
+    """Reject unsupported fusion directives (memref backend only)."""
+    compute_fusions(schedules, graph_backend)
 
 
 def validate_distributed_buffers(

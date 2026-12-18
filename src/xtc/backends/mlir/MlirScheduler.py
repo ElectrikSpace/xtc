@@ -12,6 +12,8 @@ from xtc.schedules.loop_nest import LoopNest
 from xtc.utils.pad import PadStrategiesArg
 from xtc.schedules.loop_nest_builder import LoopNestBuilder
 
+from xdsl.dialects.builtin import MemRefType
+
 import xtc.itf as itf
 import xtc.backends.mlir as backend
 
@@ -21,7 +23,11 @@ from xtc.schedules.loop_names import basename
 if TYPE_CHECKING:
     from .MlirGraphBackend import MlirGraphBackend
 
-from .MlirScheduleValidator import validate_distributed_buffers, validate_node_schedule
+from .MlirScheduleValidator import (
+    validate_distributed_buffers,
+    validate_fusions,
+    validate_node_schedule,
+)
 
 __all__ = [
     "MlirScheduler",
@@ -113,6 +119,12 @@ class MlirScheduler(itf.schd.Scheduler):
         ):
             return
         self.mlir_extensions[extension] = weak
+
+    def _require_extension_if_memref(self) -> None:
+        # Memref fusion is lowered with an SDist transform op
+        xdsl_type = getattr(self._backend, "xdsl_type", None)
+        if xdsl_type is MemRefType:
+            self._require_extension("sdist")
 
     def set_node(self, name: str) -> None:
         """Select the node targeted by the following scheduling primitives.
@@ -251,10 +263,12 @@ class MlirScheduler(itf.schd.Scheduler):
     def fuse_producer_at(
         self, axis: str, input_idx: int, root: str = DEFAULT_ROOT
     ) -> None:
+        self._require_extension_if_memref()
         self._current_scheduler.fuse_producer_at(axis, input_idx, root=root)
 
     @override
     def fuse_consumer_at(self, axis: str, root: str = DEFAULT_ROOT) -> None:
+        self._require_extension_if_memref()
         self._current_scheduler.fuse_consumer_at(axis, root=root)
 
     @override
@@ -335,12 +349,17 @@ class MlirSchedule(itf.schd.Schedule):
 
     def validate(self) -> None:
         """Validate all nodes before using this schedule for code generation."""
+        from .MlirGraphBackend import MlirGraphBackend
+
+        graph_backend = self._scheduler.backend
         for node_schedule in self._nodes_schedules:
             validate_node_schedule(node_schedule)
             validate_distributed_buffers(
                 node_schedule,
-                cast("MlirGraphBackend", self._scheduler.backend),
+                cast("MlirGraphBackend", graph_backend),
             )
+        if isinstance(graph_backend, MlirGraphBackend):
+            validate_fusions(self._nodes_schedules, graph_backend)
 
     @property
     @override
