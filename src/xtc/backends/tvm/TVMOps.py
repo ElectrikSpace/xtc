@@ -300,8 +300,8 @@ class TVMOperatorMatmul(TVMOperator):
 class TVMOperatorRelu(TVMOperator):
     DEFAULT_NAME = "relu"
     DEFAULT_THRESHOLD = 0
-    AXES = "i"
-    KINDS = "P"
+    AXES = "ijklmnopqrstuvwxyz"
+    KINDS = "PPPPPPPPPPPPPPPPPP"
 
     def __init__(
         self, args: tuple[Any, ...], attrs: dict[str, Any], name: str | None = None
@@ -311,41 +311,32 @@ class TVMOperatorRelu(TVMOperator):
 
     @override
     def dims(self, kind: str = "") -> tuple[str, ...]:
-        return self._dims(kind)
+        return self._dims(kind)[: len(self.args) - 1]
 
     @override
     def dims_sizes(self) -> dict[str, int]:
-        i, _ = self.args
-        return {"i": i}
+        return {name: size for name, size in zip(self.AXES, self.args[:-1])}
 
     @override
     def generate_op(
         self, inputs: Sequence[TETensor] | None = None
     ) -> tuple[TETensor, ...]:
-        Ki, dtype = self.args
+        shape = tuple(self.args[:-1])
+        dtype = self.args[-1]
         if inputs is None:
-            A = te.placeholder((Ki,), name="A", dtype=dtype)
+            A = te.placeholder(shape, name="A", dtype=dtype)
         else:
             (A,) = cast(Sequence[Any], inputs)
-        shape = tuple(A.shape)
-        size = mulall(A.shape)
-        newshape = (size,)
-        O = A
-        if shape != newshape:
-            O = topi.reshape(A, newshape=(size,))
         O = te.compute(
-            (Ki,),
-            lambda i,: tvm.tirx.max(self.attrs["threshold"], O[i]),
+            shape,
+            lambda *idx: tvm.tirx.max(self.attrs["threshold"], A[idx]),
             name=self.name,
         )
-        if shape != newshape:
-            O = topi.reshape(O, newshape=shape)
         return cast(tuple[TETensor], (A, O))
 
     @override
     def inputs_dims(self) -> tuple[tuple[int, ...], ...]:
-        i, _ = self.args
-        return ((i,),)
+        return (tuple(self.args[:-1]),)
 
     @override
     def inputs_types(self) -> tuple[str, ...]:
@@ -354,8 +345,7 @@ class TVMOperatorRelu(TVMOperator):
 
     @override
     def outputs_dims(self) -> tuple[tuple[int, ...], ...]:
-        i, _ = self.args
-        return ((i,),)
+        return (tuple(self.args[:-1]),)
 
     @override
     def outputs_types(self) -> tuple[str, ...]:

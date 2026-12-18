@@ -271,14 +271,14 @@ class XTCOperRelu(XTCOperator):
         outs_types: Sequence[XTCTensorType],
     ) -> XTCOperation:
         inp_shape = inps_types[0].constant_shape
-        i = functools.reduce(operator.mul, inp_shape, 1)
+        dims = {chr(ord("i") + n): size for n, size in enumerate(inp_shape)}
         return self._get_operation(
             inps_types,
             outs_types,
-            dims={"i": i},
-            kinds=("P",),
-            inps_maps=(("i",)),
-            outs_maps=(("i",)),
+            dims=dims,
+            kinds=("P",) * len(dims),
+            inps_maps=(tuple(dims),),
+            outs_maps=(tuple(dims),),
         )
 
     @override
@@ -923,14 +923,14 @@ class XTCOperReshape(XTCOperator):
         outs_types: Sequence[XTCTensorType],
     ) -> XTCOperation:
         inp_shape = inps_types[0].constant_shape
-        i = functools.reduce(operator.mul, inp_shape, 1)
+        dims = {chr(ord("i") + n): size for n, size in enumerate(inp_shape)}
         return self._get_operation(
             inps_types,
             outs_types,
-            dims={"i": i},
-            kinds=("P",),
-            inps_maps=(("i",)),
-            outs_maps=(("i",)),
+            dims=dims,
+            kinds=("P",) * len(dims),
+            inps_maps=(tuple(dims),),
+            outs_maps=(tuple(dims),),
         )
 
     @override
