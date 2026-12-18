@@ -155,6 +155,20 @@ bool mppa_memory_copy_from_offset(void *handle, void *dst, size_t offset, size_t
     return true;
 }
 
+// Accelerator to accelerator copy of size bytes, synchronous. The ranges must not overlap.
+bool mppa_memory_copy_device(void *dst_handle, size_t dst_offset, void *src_handle, size_t src_offset, size_t size)
+{
+    assert(dst_handle != NULL && src_handle != NULL);
+    assert(master_sysqueue != NULL);
+    mppa_buffer_t *dst = (mppa_buffer_t *)dst_handle;
+    mppa_buffer_t *src = (mppa_buffer_t *)src_handle;
+    if (mppa_offload_copy(master_sysqueue, dst->offset + dst_offset, src->offset + src_offset, size, NULL) != 0) {
+        assert(0 && "Failed copy buffer\n");
+        return false;
+    }
+    return true;
+}
+
 bool mppa_memory_fill_zero(void *handle, size_t size)
 {
     void* tmp = calloc(size, 1);
