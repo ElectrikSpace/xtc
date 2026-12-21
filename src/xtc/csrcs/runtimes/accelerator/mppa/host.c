@@ -18,6 +18,10 @@ mppa_offload_accelerator_t *mppa_accelerator = NULL;
 mppa_offload_sysqueue_t *master_sysqueue = NULL;
 size_t mppa_alloc_alignment = 64;
 
+// Empty symbol names
+const char* const kernel_symbol_names[] = {NULL};
+const unsigned kernel_symbol_count = 0;
+
 bool mppa_init_device()
 {
     if (mppa_common_structures == NULL) {
