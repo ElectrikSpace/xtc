@@ -19,7 +19,7 @@ from xdsl.dialects.builtin import (
     StringAttr,
     AffineMapAttr,
 )
-from xdsl.ir import Block, BlockArgument, Region
+from xdsl.ir import Block, BlockArgument, Region, SSAValue
 from xdsl.ir.affine import AffineDimExpr, AffineMap
 from xdsl.irdl import irdl_op_definition
 from xdsl.builder import ImplicitBuilder
