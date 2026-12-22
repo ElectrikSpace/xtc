@@ -932,6 +932,9 @@ class MppaDevice(AcceleratorDevice):
             ctypes.c_int(nargs),
         )
         host_results = [float(x) for x in results_array]
+        if len(pmu_events) == 0:
+            # no event requested: the host results are the times of the repeats
+            return host_results
         # Collect Mppa specific pmu events results
         mppa_pmu_events_results = self._read_mppa_perf_events_results(
             mppa_pmu_events, repeat
